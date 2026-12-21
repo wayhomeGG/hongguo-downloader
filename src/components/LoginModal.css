@@ -1,0 +1,282 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 wayhomeGG <156513186+wayhomeGG@users.noreply.github.com>
+ * Created: 2026-12-21 (hongguo-downloader; upstream credits in NOTICE)
+ */
+/* 登录弹窗（扫码 / 手机验证码） */
+.login-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: rgba(31, 35, 41, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  animation: login-mask-in 0.15s ease-out;
+}
+
+@keyframes login-mask-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.login-modal {
+  width: 100%;
+  max-width: 420px;
+  background: var(--bg-card);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  animation: login-modal-in 0.18s ease-out;
+}
+
+@keyframes login-modal-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.login-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.login-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.login-close:hover {
+  background: var(--bg-inset);
+  color: var(--text-primary);
+}
+
+.login-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 10px 18px 0;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.login-tab {
+  flex: 1;
+  padding: 9px 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.login-tab:hover {
+  color: var(--text-primary);
+}
+
+.login-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.login-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* ===== 扫码 ===== */
+.login-qr-body {
+  align-items: center;
+}
+
+.login-qr-box {
+  position: relative;
+  width: 216px;
+  height: 216px;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.login-qr-img {
+  width: 196px;
+  height: 196px;
+  object-fit: contain;
+  display: block;
+}
+
+.login-qr-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+
+.login-qr-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.92);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 16px;
+  text-align: center;
+}
+
+.login-qr-box.state-scanned .login-qr-overlay,
+.login-qr-box.state-confirmed .login-qr-overlay {
+  color: var(--success);
+}
+
+.login-qr-tip {
+  min-height: 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.login-qr-box.state-error + .login-qr-tip,
+.login-qr-box.state-expired + .login-qr-tip {
+  color: var(--warning);
+}
+
+.login-qr-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.login-qr-left {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.login-refresh {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* ===== 短信 ===== */
+.login-sms-body {
+  gap: 14px;
+}
+
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.login-field label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.login-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.login-input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.login-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(255, 77, 109, 0.12);
+}
+
+.login-send-btn {
+  flex-shrink: 0;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+  white-space: nowrap;
+  min-width: 102px;
+}
+
+.login-submit {
+  height: 40px;
+  justify-content: center;
+  font-size: 15px;
+  margin-top: 2px;
+}
+
+.login-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.login-msg-err {
+  color: #b42318;
+  background: #fef3f2;
+}
+
+.login-msg-ok {
+  color: #067647;
+  background: #ecfdf3;
+}
+
+.login-note {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.6;
+}
+
+.login-foot-note {
+  padding: 10px 18px 14px;
+  border-top: 1px solid var(--border-muted);
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.5;
+}

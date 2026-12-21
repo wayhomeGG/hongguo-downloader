@@ -1,4 +1,9 @@
 /**
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 wayhomeGG <156513186+wayhomeGG@users.noreply.github.com>
+ * Modified: 2026-12-21 (hongguo-downloader; upstream credits in NOTICE)
+ */
+/**
  * store.js - 精简持久化模块
  * 用单个 JSON 文件保存「设置」与「下载任务」，替代原项目里的 sql.js 数据库 + electron-store，
  * 减少依赖，方便独立打包。
@@ -94,6 +99,28 @@ function saveMergeTasks(list) {
   flush();
 }
 
+// ===== 匿名设备身份（App 接口签名 / 设备注册后持久化复用）=====
+function getDevice() {
+  const c = loadCache();
+  return c.device && typeof c.device === 'object' ? c.device : null;
+}
+
+function saveDevice(device) {
+  loadCache().device = device || null;
+  flush();
+}
+
+// ===== 登录态（红果官网账号 sessionid + 用户资料）=====
+function getAuth() {
+  const c = loadCache();
+  return c.auth && typeof c.auth === 'object' ? c.auth : null;
+}
+
+function saveAuth(auth) {
+  loadCache().auth = auth || null;
+  flush();
+}
+
 module.exports = {
   init,
   getSettings,
@@ -106,5 +133,9 @@ module.exports = {
   savePlayback,
   getMergeTasks,
   saveMergeTasks,
+  getDevice,
+  saveDevice,
+  getAuth,
+  saveAuth,
 };
 

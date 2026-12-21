@@ -1,3 +1,8 @@
+/**
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 wayhomeGG <156513186+wayhomeGG@users.noreply.github.com>
+ * Modified: 2026-12-21 (hongguo-downloader; upstream credits in NOTICE)
+ */
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -9,6 +14,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 红果解析与下载
   hongguoResolve: (input) => ipcRenderer.invoke('hongguo-resolve', input),
   hongguoDownloadBatch: (payload) => ipcRenderer.invoke('hongguo-download-batch', payload),
+
+  // 账号登录（红果官网 passport：扫码 / 手机验证码）
+  authStatus: () => ipcRenderer.invoke('auth-status'),
+  authRefresh: () => ipcRenderer.invoke('auth-refresh'),
+  authStartQr: () => ipcRenderer.invoke('auth-start-qr'),
+  authPollQr: () => ipcRenderer.invoke('auth-poll-qr'),
+  authCancelQr: () => ipcRenderer.invoke('auth-cancel-qr'),
+  authSendSms: (mobile) => ipcRenderer.invoke('auth-send-sms', mobile),
+  authVerifySms: (mobile, code) => ipcRenderer.invoke('auth-verify-sms', mobile, code),
+  authLogout: () => ipcRenderer.invoke('auth-logout'),
 
   // 搜索（内嵌浏览器嗅探）
   searchSeries: (keyword) => ipcRenderer.invoke('search-series', keyword),

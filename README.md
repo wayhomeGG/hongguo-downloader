@@ -22,9 +22,34 @@
 **CENC-AES-CTR 原生流式解密引擎**：可浏览/搜索剧集、按选集批量下载并自动解密为
 无水印 MP4，配合内置播放器、在线播放与一键合并，形成「发现 → 下载 → 观看 → 清理」的完整闭环。
 
-> **来源与修改声明**：本仓库是 [327044572/hongguo-downloader](https://github.com/327044572/hongguo-downloader)
-> 的**修改版本**（修改自 2026 年 9 月起），依照 GPL-3.0 第 5(a) 条声明。具体修改内容见
-> [NOTICE](NOTICE)，本版本整体继续以 **GPL-3.0** 授权。
+> **来源与修改声明**：本仓库为 GPL-3.0 开源项目的**修改版本**，上游链路为
+> [327044572/hongguo-downloader](https://github.com/327044572/hongguo-downloader)（原始上游）
+> → [zhenyong97/hongguo-downloader](https://github.com/zhenyong97/hongguo-downloader)（直接上游，本仓库克隆来源）。
+> 依照 GPL-3.0 第 5(a) 条，修改内容与日期见 [NOTICE](NOTICE)；本版本整体继续以 **GPL-3.0-only** 授权。
+> 使用前请阅读完整的 [免责声明](DISCLAIMER.md)。
+
+---
+
+## 🛠️ 2026-12-21 更新：接口修复与登录
+
+原项目的 App 接口（`multi_video_detail/preload`、`multi_video_model/preload`）已失效，服务端统一返回
+**HTTP 200 空响应**；官网页面也只暴露前几集预览，因此下载链路完全中断。本次修复内容：
+
+- **恢复全集下载**：`src/native/sign.js` 纯 Node.js 实现红果现行签名（v3 浏览族 + v04.10.03 v5 播放族，
+  含 x-gorgon / x-helios / x-medusa / AesV3 / hash F13），不依赖真机、模拟器或在线签名服务
+- **匿名设备注册**：首次使用自动调用 `device_register` 获取 `device_id / install_id` 并持久化到
+  `data.json`；播放接口返回空包时自动轮换身份重试一次
+- **完整分集列表**：改用 `GET /reading/bookapi/directory/all_items/v/` 拉取全集（旧版只有前几集）；
+  目录不可用时仍自动回退官网 player 页兜底
+- **播放地址**：改用 `POST /novel/player/video_model/v1/`（v5 签名、gzip JSON）取 `video_model`，
+  沿用原有 `spade_a` 派生 + CENC-AES-CTR 原生解密，输出标准 MP4
+- **新增登录功能**：侧边栏「登录红果账号」，支持 **扫码登录**（红果 App 扫一扫）与 **手机验证码登录**
+  （官网 passport 通道）；登录态保存在本地，支持查看头像昵称、刷新资料、退出登录
+- **模块拆分**：原 `hongguo.js` 的解密引擎拆到 `src/native/decrypt.js`（算法未改动），
+  新增 `src/native/auth.js`、`src/components/LoginModal.jsx`
+
+> 协议会随官方客户端更新而变化。若日后再次出现「空响应 / 未获取到有效播放地址」，请先核对
+> `src/native/sign.js` 中的版本号与签名常量是否仍匹配当前 App 版本，或关注参考实现更新。
 
 ---
 
@@ -202,7 +227,7 @@
 ### 本地开发
 
 ```powershell
-git clone https://github.com/327044572/hongguo-downloader.git
+git clone https://github.com/wayhomeGG/hongguo-downloader.git
 cd hongguo-downloader
 npm install
 npm run dev        # 同时启动 Vite 前端与 Electron 客户端
@@ -325,8 +350,10 @@ Chromium 对超长 HEVC 视频的 seek 支持有限。合并文件本身是完�
 │   ├── index.css                 # 全局样式与主题变量
 │   ├── store.js                  # 本地持久化（设置 / 任务 / 剧集档案 / 播放进度 / 合并记录）
 │   ├── native/
-│   │   └── hongguo.js            # 核心协议：API 解析、spade_a 密钥派生、
-│   │                             #   CENC-AES-CTR 解密（文件版 + 内存版）
+│   │   ├── hongguo.js            # 核心协议：设备注册、分集目录、播放模型、官网兜底
+│   │   ├── sign.js               # 签名算法：v3 浏览族 + v04.10.03 v5 播放族（纯 Node.js）
+│   │   ├── auth.js               # 账号登录：官网 passport 扫码 / 手机验证码
+│   │   └── decrypt.js            # spade_a 密钥派生 + CENC-AES-CTR 解密（文件版 + 内存版）
 │   └── components/
 │       ├── Browse.jsx            # 浏览页：分类 / 题材 / 分页 / 详情抽屉
 │       ├── SearchPanel.jsx       # 搜索页（内嵌浏览器嗅探）
@@ -334,6 +361,7 @@ Chromium 对超长 HEVC 视频的 seek 支持有限。合并文件本身是完�
 │       ├── Player.jsx            # 播放器：本地/在线播放、连播、兼容模式、剧集管理
 │       ├── DownloadManager.jsx   # 下载管理：队列、进度、合并、删除、补登记
 │       ├── Settings.jsx          # 设置：目录、命名、并发、代理
+│       ├── LoginModal.jsx / .css # 登录弹窗：扫码登录 / 手机验证码
 │       └── icons.jsx             # SVG 图标库
 ├── scripts/
 │   ├── dev.js                    # 开发模式启动器（Vite + Electron）
@@ -348,20 +376,30 @@ Chromium 对超长 HEVC 视频的 seek 支持有限。合并文件本身是完�
 │                                 #   二进制由 setup-ffmpeg.js 生成（不入库）
 │                                 #   许可文本（COPYING.* / LICENSE.md / FFMPEG-NOTICE.txt）随源码入库
 ├── NOTICE                        # 来源与修改声明（GPL-3.0 §5a）
+├── DISCLAIMER.md                 # 免责声明全文
 ├── THIRD-PARTY-NOTICES.md        # 第三方组件许可清单
 ├── docs/screenshots/             # README 用界面截图
 ├── dist/                         # 打包输出（.gitignore）
-└── 红果视频刷访问量/             # 附带的协议分析与播放量研究工具集
+└── （公开版本不含上游附带的协议研究/抓包目录，详见 NOTICE 第 20 项）
 ```
+
+> **公开版说明**：已移除上游附带的 `红果视频刷访问量/` 研究/抓包目录（含刷量方案、抓包日志与设备截图），
+> 并重写提交历史使其不进入公开仓库；主程序功能不受影响。
 
 ---
 
 ## ⚖️ 免责声明
 
-1. 本工具仅供**学习交流与个人备份**使用，严禁用于商业盗版、非法传播或任何侵犯第三方权益的行为。
-2. 红果短剧及番茄系平台拥有作品的全部版权，通过本软件获取的内容版权仍归原平台及创作者所有。
-3. 平台接口策略可能随时调整，若解析失效请关注上游仓库更新。
-4. 使用本软件产生的一切后果由使用者自行承担。
+完整条款见 **[DISCLAIMER.md](DISCLAIMER.md)**，核心要点如下：
+
+1. 本软件源代码依据 **GPL-3.0-only** 授权，可自由使用、修改与再分发（包括商业目的）；本声明不对 GPL 授予的权利附加任何限制。
+2. 本工具仅供**个人学习、技术研究与合法授权内容的个人备份**；不得用于批量侵权抓取、盗版传播、刷量或滥用平台。
+3. 本软件与红果短剧、番茄小说、字节跳动及其关联公司**无任何隶属、合作或授权关系**；不提供、不托管、不分发任何剧集内容。
+4. 剧集、封面、商标等权利归原平台及创作者所有；未获合法授权的副本不应长期保存或对外传播。
+5. 登录凭据与匿名设备标识仅保存在本机 `data.json`，不上传任何开发者服务器；账号风控、封禁等风险由使用者自行承担。
+6. 平台接口随时可能调整或失效，本软件按「现状」提供，不作任何明示或默示担保，亦不保证下载完整性或长期可用。
+7. 使用或无法使用本软件产生的一切后果（含数据丢失、账号封禁、第三方索赔、行政处罚等）由使用者自行承担；违反法律法规或平台协议的责任与作者无关。
+8. 权利人如认为本项目侵犯其合法权益，可通过仓库 Issues 联系处理。
 
 ---
 
@@ -369,29 +407,33 @@ Chromium 对超长 HEVC 视频的 seek 支持有限。合并文件本身是完�
 
 ### 本软件
 
-本项目基于 [327044572/hongguo-downloader](https://github.com/327044572/hongguo-downloader)
-二次开发，**整体以 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 发布**。
+本项目基于 [327044572/hongguo-downloader](https://github.com/327044572/hongguo-downloader)（原始上游）
+与 [zhenyong97/hongguo-downloader](https://github.com/zhenyong97/hongguo-downloader)（直接上游）
+二次开发，**整体以 [GNU General Public License v3.0 only（GPL-3.0-only）](LICENSE) 发布**。
 
-作为 GPL-3.0 的修改版本，本仓库遵循以下要求：
+作为 GPL-3.0-only 的修改版本，本仓库遵循以下要求：
 
 | 要求 | 落实方式 |
 |---|---|
-| 保留许可证与版权声明 | 仓库根目录 [`LICENSE`](LICENSE)（GPL-3.0 全文） |
-| **声明已修改及日期**（§5a） | 仓库根目录 [`NOTICE`](NOTICE)，列明修改内容与起始时间 |
-| 整体继续以 GPL-3.0 授权（§5c） | 本仓库及全部产物均为 GPL-3.0，不附加额外限制 |
-| 分发二进制时提供对应源码（§6） | 源码在本仓库公开；第三方组件源码地址见下 |
+| 保留许可证与版权声明 | 仓库根目录 [`LICENSE`](LICENSE)（GPL-3.0 全文，未改动） |
+| **声明已修改及日期**（§5a） | 所有修改/新增源文件头部含 `SPDX-License-Identifier: GPL-3.0-only`、版权行与修改日期；[`NOTICE`](NOTICE) 汇总修改内容与时间 |
+| 整体继续以 GPL-3.0-only 授权（§5c） | 本仓库及全部产物均为 GPL-3.0-only，不附加额外限制 |
+| 分发二进制时提供对应源码（§6） | 对应源码：<https://github.com/wayhomeGG/hongguo-downloader>；随包附带 `LICENSE.txt`、`NOTICE.txt`、`THIRD-PARTY-NOTICES.md`、`DISCLAIMER.md` 与 FFmpeg 许可/源码说明 |
 
 ### 第三方组件
 
-| 组件 | 许可证 | 说明 |
+| 组件 | 许可 | 说明 |
 |---|---|---|
 | Electron / React / axios | MIT | 运行时依赖 |
-| **FFmpeg** | **GPLv3** | 内置（合并与转码用），源码见 [ffmpeg.org](https://ffmpeg.org/download.html) |
+| **FFmpeg** | **GPLv3** | 内置（合并与转码用），7.1 essentials build；源码见 [GyanD/codexffmpeg 7.1](https://github.com/GyanD/codexffmpeg/releases/tag/7.1)、[ffmpeg-7.1.tar.xz](https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz) |
 
 - 完整的第三方许可清单：[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)
-- 分发包内已随附：`LICENSE.txt`、`NOTICE.txt`、`THIRD-PARTY-NOTICES.md`（与主程序同目录），
+- 分发包内已随附：`LICENSE.txt`、`NOTICE.txt`、`THIRD-PARTY-NOTICES.md`、`DISCLAIMER.md`（与主程序同目录），
   以及 `resources/bin/` 下 FFmpeg 的 `COPYING.GPLv3` / `COPYING.GPLv2` /
   `COPYING.LGPLv2.1` / `LICENSE.md` / `FFMPEG-NOTICE.txt`
 
 > 内置的 FFmpeg 构建参数含 `--enable-gpl --enable-version3`，因此其许可证为 GPLv3。
 > 本软件仅通过命令行调用其公开接口，未修改 FFmpeg 源码。
+
+> **免责声明与许可证的关系**：`DISCLAIMER.md` 仅是对使用者的行为准则与风险分配，
+> 不是 GPL-3.0 第 7 条意义上的附加条款；其内容与 `LICENSE` 冲突时以 `LICENSE` 为准。

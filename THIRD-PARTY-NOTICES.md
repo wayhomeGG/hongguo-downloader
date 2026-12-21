@@ -32,7 +32,7 @@ Electron 打包产物中已包含 Chromium 与 Node.js 的许可声明：
 | 来源 | https://www.gyan.dev/ffmpeg/builds/ |
 | 构建参数 | 含 `--enable-gpl --enable-version3 --enable-libx264 --enable-libx265` |
 | **许可证** | **GNU General Public License v3.0** |
-| 源码 | https://ffmpeg.org/download.html · https://github.com/FFmpeg/FFmpeg |
+| 源码 | 本项目内置构建：<https://github.com/GyanD/codexffmpeg/releases/tag/7.1>（`ffmpeg-7.1-essentials_build.zip`）<br>上游源码：<https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz> · <https://github.com/FFmpeg/FFmpeg> |
 
 用途：为「一键合并」提供分片拼接，为「兼容模式」提供格式转码
 （解决部分电脑无法硬件解码 HEVC 导致的「黑屏有声」）。
@@ -63,7 +63,24 @@ FFmpeg 是独立的第三方程序，本软件仅通过命令行调用其公开�
 
 ---
 
+## 协议与签名算法参考（2026-12 修复）
+
+以下 GPL-3.0 兼容开源项目用于核对 / 移植红果 App 请求签名（x-gorgon、x-helios、x-medusa、AesV3、hash F13）
+与登录协议；本软件仅移植算法并由纯 Node.js 重新实现，未包含其二进制或在线服务：
+
+| 项目 | 许可证 | 用途 |
+|---|---|---|
+| [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) | GPL-3.0-only | v3 浏览族签名（x-gorgon 8404 / x-helios / x-medusa v04.06 / hash F13）、v04.10.03（v5）播放签名、设备信封、设备注册、官网登录协议 |
+| [tsukiyo-zero/hongguoTV](https://github.com/tsukiyo-zero/hongguoTV) | GPL-3.0 | v5 协议常量与验证记录 |
+| [woshishiq1/drpys](https://github.com/woshishiq1/drpys) | GPL-3.0 | 上述签名算法的原始开源还原 |
+
+上述实现均已保留来源声明于对应源文件头部（`src/native/sign.js`、`auth.js` 等）与本节；
+许可兼容性：GPL-3.0-only 与本软件整体许可一致，GPL-3.0 与本软件整体许可兼容。
+
+---
+
 ## 本软件自身
 
-本软件基于上游项目二次开发，整体以 **GNU General Public License v3.0** 发布，
-详见仓库根目录的 `LICENSE` 与 `NOTICE`。
+本软件基于上游项目二次开发，整体以 **GNU General Public License v3.0 only（GPL-3.0-only）** 发布，
+详见仓库根目录的 `LICENSE`、`NOTICE` 与 `DISCLAIMER.md`。
+对应源码：<https://github.com/wayhomeGG/hongguo-downloader>。

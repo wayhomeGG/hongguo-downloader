@@ -6,15 +6,29 @@ NOTICE —— 来源与修改说明
 
 一、上游项目
 ------------
-名称   : hongguo-downloader（红果短剧全集批量下载器）
-仓库   : https://github.com/327044572/hongguo-downloader
-许可   : GNU General Public License v3.0
+1. 原始上游
+   名称   : hongguo-downloader（红果短剧全集批量下载器）
+   仓库   : https://github.com/327044572/hongguo-downloader
+   版权   : Copyright (C) 327044572（GitHub 账号）及其贡献者
+   许可   : GNU General Public License v3.0
+
+2. 直接上游（本仓库的克隆来源）
+   名称   : hongguo-downloader
+   仓库   : https://github.com/zhenyong97/hongguo-downloader
+   版权   : Copyright (C) zhenyong97（lzyong2019@gmail.com）及其贡献者
+   许可   : GNU General Public License v3.0（系上述原始上游的修改版本）
+
+3. 本修改版本
+   仓库   : https://github.com/wayhomeGG/hongguo-downloader（公开仓库）
+   版权   : Copyright (C) 2026 wayhomeGG（156513186+wayhomeGG@users.noreply.github.com）
+   许可   : GNU General Public License v3.0 only（SPDX: GPL-3.0-only）
 
 二、修改声明
 ------------
-本版本**对上游源码进行了修改**，修改时间自 2026 年 9 月起。
+本仓库在上游源码基础上进行了修改，修改分为两个部分：
 
-相对于上游版本，主要的修改内容如下：
+（一）继承自直接上游 zhenyong97/hongguo-downloader 的修改
+     （依其 NOTICE 记载，修改时间自 2026 年 9 月起）：
 
   1. 新增「浏览」页：按分类与题材浏览剧集列表，支持分页
   2. 新增剧集搜索（内嵌浏览器嗅探）
@@ -30,20 +44,51 @@ NOTICE —— 来源与修改说明
   12. 移除启动时自动打开官网的行为
   13. 重写 README 与打包脚本
 
+（二）本仓库追加的修改（2026 年 12 月 21 日起）：
+
+  14. 修复接口失效导致无法下载：旧版 App 接口（multi_video_detail / multi_video_model）
+      已被服务端以 HTTP 200 空响应拒绝，改为「匿名设备注册 + 完整分集目录接口
+      /reading/bookapi/directory/all_items/v/ + v04.10.03（v5）签名播放模型接口
+      /novel/player/video_model/v1/」的新链路；签名算法（x-gorgon / x-helios /
+      x-medusa / AesV3 / hash F13）纯 Node.js 本地计算，不依赖真机或在线签名服务
+  15. 新增匿名设备身份持久化（data.json 的 device 字段），空响应时自动轮换身份重试一次
+  16. 新增红果官网账号登录：扫码登录与手机验证码登录（官网 passport web 通道），
+      登录态（sessionid 与账号资料）保存在本地 data.json，可在侧边栏查看 / 刷新 / 退出
+  17. 目录接口不可用时仍保留官网 player 页兜底（仅含前几集预览）
+  18. 将原 hongguo.js 中的 CENC-AES-CTR 解密引擎拆分至 src/native/decrypt.js（算法未改动），
+      新增 src/native/sign.js（签名）、src/native/auth.js（登录）、src/components/LoginModal.jsx
+  19. 新增 DISCLAIMER.md 免责声明全文；更新 README 的来源与修改声明、免责声明、开源许可章节，
+      并在本 NOTICE 中补全上游链路（327044572 → zhenyong97 → 本仓库）
+  20. 公开前 GPL 合规整理（2026-12-21）：
+      - 明确整体许可为 GPL-3.0-only（package.json 与 README 统一）；
+      - 为所有修改/新增的源文件补充 SPDX 许可证标识、版权行与修改日期；
+      - 改写 DISCLAIMER.md 与 README 免责要点，删除与 GPL-3.0 冲突的商业使用禁令，
+        明确声明不构成 GPL-3.0 第 7 条附加条款；
+      - 签名实现来源统一标注为 GPL-3.0 兼容项目 N3urda/hongguoTV（GPL-3.0-only）、
+        tsukiyo-zero/hongguoTV（GPL-3.0）、woshishiq1/drpys（GPL-3.0）；
+      - 移除上游附带的 `红果视频刷访问量/` 研究/抓包目录（含刷量方案与抓包日志），
+        并重写提交历史使其不再存在于公开仓库及历史中。
+
 上述修改的完整记录可通过本仓库的提交历史查看。
 
 三、许可证
 ----------
-本修改版本**整体继续以 GNU General Public License v3.0 授权**，
+本修改版本**整体继续以 GNU General Public License v3.0 only（GPL-3.0-only）授权**，
 许可证全文见本目录下的 `LICENSE` 文件。
 
-本版本不附加任何额外限制。
+本版本不附加任何额外限制。与上游 README/免责声明中「仅限学习交流、禁止商业使用」
+等不一致表述，均不构成本版本的许可条件；本软件源代码依 GPL-3.0-only 可自由使用、
+修改与再分发（包括商业目的）。
 
 四、对应源码
 ------------
-GPLv3 第 6 条要求分发二进制时提供对应的完整源码。
-本软件为开源项目，完整源码见本仓库；如你是从别处获得本软件的二进制版本，
-可向分发者索取源码，或从本仓库获取。
+GPLv3 第 6 条要求分发二进制时提供对应的完整源码或明确的获取方式。
+本软件的对应源码位于：
+
+  https://github.com/wayhomeGG/hongguo-downloader
+
+如你是从别处获得本软件的二进制版本，可从上述地址获取完整源码，
+或向分发者索取源码。
 
 五、第三方组件
 --------------
@@ -52,7 +97,7 @@ GPLv3 第 6 条要求分发二进制时提供对应的完整源码。
   - Electron            MIT License
   - React / ReactDOM    MIT License
   - axios               MIT License
-  - FFmpeg              GPLv3（内置，用于合并与转码）
+  - FFmpeg 7.1          GPLv3（内置，用于合并与转码；对应源码获取方式见 THIRD-PARTY-NOTICES.md）
 
 各组件许可证详情见 `THIRD-PARTY-NOTICES.md`。
 随软件分发的 FFmpeg 许可证全文位于 `resources/bin/` 目录下。

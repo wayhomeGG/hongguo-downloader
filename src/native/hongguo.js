@@ -1,334 +1,444 @@
-const axios = require('axios');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-
-const API = "https://api5-normal-sinfonlineb.fqnovel.com";
-const UA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
-const VIDEO_REFERER = "https://novelquickapp.com/";
-
-// ===== 官网网页版数据源（官方 App 接口不可用时的兜底）=====
-// 官网 player 页是服务端渲染的：完整分集 vid 列表与可直接下载的 MP4 直链
-// 都内嵌在 HTML 里，无需任何签名。走的是官网对普通用户开放的同一层。
-const SITE_ORIGIN = "https://hongguoduanju.com";
-const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
-const WEB_REFERER = SITE_ORIGIN + "/";
-
-const COMMON_QUERY = {
-  klink_egdi: "AAI29o4dI-eMiO73_SRSbZ_0By1v3fUSriNeu8-L951MoXhWT88pzj5B",
-  iid: "3788260546453235",
-  device_id: "538083340353620",
-  ac: "wifi",
-  channel: "oppo_8662_64",
-  aid: "8662",
-  app_name: "novelread",
-  version_code: "71532",
-  version_name: "7.1.5.32",
-  device_platform: "android",
-  os: "android",
-  ssmix: "a",
-  device_type: "SM-N9860",
-  device_brand: "Samsung",
-  language: "zh",
-  os_api: "28",
-  os_version: "9",
-  manifest_version_code: "71532",
-  resolution: "900*1600",
-  dpi: "320",
-  update_version_code: "71532",
-  host_abi: "arm64-v8a",
-  dragon_device_type: "pad",
-  pv_player: "71532",
-  compliance_status: "0",
-  need_personal_recommend: "1",
-  player_so_load: "1",
-  is_android_pad_screen: "0",
-  rom_version: "PQ3A.190705.10241111+release-keys",
-  cdid: "b4f93387-5319-4134-aab9-2cd4e9279b8f",
-};
-
-const HEADERS = {
-  "User-Agent": UA,
-  "Accept-Encoding": "gzip",
-  "Accept": "application/json; charset=utf-8,application/x-protobuf",
-  "Content-Type": "application/json; charset=utf-8",
-  "Host": "api5-normal-sinfonlineb.fqnovel.com",
-};
-
-const DETAIL_BIZ_PARAM = {
-  detail_page_version: 0,
-  disable_digg_stat: false,
-  image_shrink_datas_str: "W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjcyLCJzaHJpbmtfdHlwZSI6NH1d\n",
-  need_all_video_definition: false,
-  need_mp4_align: false,
-  screen_width_px: "900",
-  source: 7,
-  use_os_player: false,
-  use_server_dns: false,
-};
-
-const MODEL_BIZ_PARAM = {
-  detail_page_version: 0,
-  device_level: 3,
-  disable_digg_stat: false,
-  need_all_video_definition: true,
-  need_mp4_align: false,
-  use_os_player: false,
-  use_server_dns: false,
-  video_platform: 1024,
-};
-
 /**
- * API 调用封装
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 wayhomeGG <156513186+wayhomeGG@users.noreply.github.com>
+ * Modified: 2026-12-21 (hongguo-downloader; upstream credits in NOTICE)
  */
-async function apiCall(apiPath, body, retries = 3) {
-  const q = { ...COMMON_QUERY, _rticket: Date.now().toString() };
-  for (let i = 0; i < retries; i++) {
-    const signal = {}; // 供错误信息回溯（HTTP 状态 / 字节数 / CDN logid）
-    try {
-      const res = await axios.post(API + apiPath, body, {
-        params: q,
-        headers: HEADERS,
-        timeout: 25000,
-        // 200 + 空 body 时 axios 会解析成 ''，这里统一按原始字节处理便于判断
-        responseType: 'arraybuffer',
-        transformResponse: [(d) => d],
-      });
-      signal.status = res.status;
-      signal.logid = res.headers?.['x-tt-logid'];
-      const buf = Buffer.from(res.data || []);
-      signal.bytes = buf.length;
-      if (res.status !== 200) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      if (buf.length === 0) {
-        // 服务端返回 200 但无任何内容：网关在做业务处理前就丢弃了请求
-        const err = new Error(
-          `接口返回空响应（HTTP 200，0 字节）${signal.logid ? ' logid=' + signal.logid : ''}`
-        );
-        err.emptyResponse = true;
-        err.detail = signal;
-        throw err;
-      }
-      const text = buf.toString('utf8');
-      try {
-        return JSON.parse(text);
-      } catch (e) {
-        const err = new Error(`响应不是合法 JSON（HTTP 200，${buf.length} 字节）: ${text.slice(0, 100)}`);
-        err.detail = signal;
-        throw err;
-      }
-    } catch (err) {
-      if (i === retries - 1) {
-        if (err.detail === undefined) err.detail = signal;
-        throw err;
-      }
-      await new Promise(r => setTimeout(r, 2000 * (i + 1)));
+/**
+ * hongguo.js - 红果短剧核心协议层（2026-12 修复版）
+ *
+ * 背景：旧版 App 接口（api5-normal-sinfonlineb / multi_video_detail/preload）已失效，
+ * 服务端返回 HTTP 200 空包；官网 player 页也只暴露前几集预览。现行可用链路：
+ *   1. 匿名设备注册（device_register）拿 device_id / install_id（持久化复用）
+ *   2. 完整分集：GET /reading/bookapi/directory/all_items/v/（v3 签名）
+ *   3. 播放模型：POST /novel/player/video_model/v1/（v5 v04.10.03 签名，gzip JSON）
+ *   4. CENC-AES-CTR 解密（decrypt.js，算法不变）
+ *
+ * 登录能力见 ./auth.js；所有签名算法见 ./sign.js。
+ */
+const axios = require('axios');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const sign = require('./sign');
+const decrypt = require('./decrypt');
+
+// ===== 常量 =====
+const UA = 'com.phoenix.read/74932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNet)';
+const VIDEO_REFERER = 'https://novel.snssdk.com/';
+
+const SITE_ORIGIN = 'https://hongguoduanju.com';
+const WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+const WEB_REFERER = SITE_ORIGIN + '/';
+
+const DIRECTORY_HOSTS = ['api5-normal-sinfonlinea.fqnovel.com', 'api5-normal-sinfonlineb.fqnovel.com'];
+const DIRECTORY_PATH = '/reading/bookapi/directory/all_items/v/';
+const V5_MODEL_HOST = 'reading.snssdk.com';
+const V5_MODEL_PATH = '/novel/player/video_model/v1/';
+
+const PASSPORT_CSRF_DEFAULT = 'passport_csrf_token_default=0cbeb34f30a674b5a7821be5cde462f6';
+
+// 设备注册（ttEncrypt: MAGIC + 随机32B + AES-128-CBC(SHA512(SHA512(rnd)+SALT), PKCS7(SHA512(data)+data))）
+const KDF_SALT = Buffer.from(
+  '4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524' +
+  'f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58', 'hex');
+const REGISTER_URL = 'https://log5-applog-lf.fqnovel.com/service/2/device_register/'
+  + '?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1';
+const REGISTER_APP_VERSION = '7.3.9.32';
+const REGISTER_VERSION_CODE = 73932;
+
+// ===== 存储（由 main.js 注入 store；未注入时退回进程内存）=====
+let storeRef = null;
+let memoryDevice = null;
+function configure(options) {
+  if (options && options.store) storeRef = options.store;
+}
+function loadSavedDevice() {
+  try {
+    if (storeRef && typeof storeRef.getDevice === 'function') {
+      const d = storeRef.getDevice();
+      if (d && d.device_id) return d;
     }
+  } catch (_) {}
+  return memoryDevice;
+}
+function saveDevice(d) {
+  memoryDevice = d;
+  try {
+    if (storeRef && typeof storeRef.saveDevice === 'function') storeRef.saveDevice(d);
+  } catch (e) { console.warn('[Hongguo] 保存设备身份失败:', e.message); }
+}
+function getSessionId() {
+  try {
+    if (storeRef && typeof storeRef.getAuth === 'function') {
+      const a = storeRef.getAuth();
+      if (a && a.sessionid) return a.sessionid;
+    }
+  } catch (_) {}
+  return '';
+}
+
+// ===== 工具 =====
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+function buildQuery(pairs) {
+  return pairs.map(([k, v]) => `${sign.encodeURIComponentStrict(k)}=${sign.encodeURIComponentStrict(v)}`).join('&');
+}
+
+// ===========================================================================
+// 一、匿名设备注册
+// ===========================================================================
+function ttEncrypt(data) {
+  const rnd = crypto.randomBytes(32);
+  const derived = crypto.createHash('sha512').update(Buffer.concat([
+    crypto.createHash('sha512').update(rnd).digest(), KDF_SALT,
+  ])).digest();
+  const body = Buffer.concat([crypto.createHash('sha512').update(data).digest(), data]);
+  const cipher = crypto.createCipheriv('aes-128-cbc', derived.subarray(0, 16), derived.subarray(16, 32));
+  const encrypted = Buffer.concat([cipher.update(body), cipher.final()]);
+  return Buffer.concat([Buffer.from('746305100000', 'hex'), rnd, encrypted]);
+}
+
+function buildRegisterBody() {
+  const now = Date.now();
+  const cdid = crypto.randomUUID();
+  const header = {
+    display_name: '红果免费短剧',
+    update_version_code: REGISTER_VERSION_CODE,
+    manifest_version_code: REGISTER_VERSION_CODE,
+    app_version_minor: REGISTER_APP_VERSION,
+    aid: 8662,
+    channel: 'update_64',
+    package: 'com.phoenix.read',
+    app_version: REGISTER_APP_VERSION,
+    version_code: REGISTER_VERSION_CODE,
+    sdk_version: '3.7.0-rc.34-fanqie-xiaoshuo',
+    sdk_target_version: 29,
+    git_hash: '3a88f4e',
+    os: 'Android',
+    os_version: '16',
+    os_api: 36,
+    device_model: '25053RT47C',
+    device_brand: 'Redmi',
+    device_manufacturer: 'Redmi',
+    cpu_abi: 'arm64-v8a',
+    release_build: 'b5e187f',
+    density_dpi: 520,
+    display_density: 'mdpi',
+    resolution: '1280x2772',
+    language: 'zh',
+    timezone: 8,
+    access: 'wifi',
+    not_request_sender: 0,
+    carrier: 'CHINA MOBILE',
+    mcc_mnc: '46000',
+    rom: 'eng.root.20231116.160340',
+    rom_version: 'W528JS release-keys',
+    cdid,
+    sig_hash: '56a962410c494bbaf0b58dba20cae56f',
+    openudid: crypto.randomBytes(8).toString('hex'),
+    clientudid: crypto.randomUUID(),
+    ipv6_list: [],
+    region: 'CN',
+    tz_name: 'Asia/Shanghai',
+    tz_offset: 28800,
+    sim_region: 'cn',
+    sim_serial_number: [],
+    oaid_may_support: false,
+    req_id: crypto.randomUUID(),
+    device_platform: 'android',
+    custom: { account_region_src: 'fallback', account_region: 'cn', host_bit: 64, dragon_device_type: 'phone' },
+    pre_installed_channel: '',
+    apk_first_install_time: now,
+    is_system_app: 0,
+    sdk_flavor: 'china',
+    guest_mode: 0,
+  };
+  const json = JSON.stringify({ magic_tag: 'ss_app_log', header, _gen_time: now });
+  const encrypted = ttEncrypt(zlib.gzipSync(Buffer.from(json, 'utf8'), { level: 9 }));
+  return { body: encrypted, cdid };
+}
+
+function pickNumericId(v) {
+  if (typeof v === 'number') return v > 0 ? String(v) : '';
+  if (typeof v === 'string' && /^\d+$/.test(v) && /[1-9]/.test(v) && v !== '0') return v;
+  return '';
+}
+
+async function registerDevice() {
+  const { body, cdid } = buildRegisterBody();
+  const now = Date.now();
+  const res = await axios.post(REGISTER_URL, body, {
+    headers: {
+      'Content-Type': 'application/octet-stream;tt-data=a',
+      'User-Agent': `com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)`,
+      'Accept': 'application/json',
+      'log-encode-type': 'gzip',
+      'x-ss-dp': '8662',
+      'x-ss-req-ticket': String(now),
+      'x-vc-bdturing-sdk-version': '4.0.3.cn',
+      'lc': '101',
+      'sdk-version': '2',
+      'passport-sdk-version': '5051452',
+      'x-neptune': '-8|50:51:59:30:40:47:49:39',
+      'x-ss-stub': sign.md5HexUpper(body),
+    },
+    timeout: 20000,
+    responseType: 'json',
+  });
+  const data = res.data || {};
+  const deviceId = pickNumericId(data.device_id_str) || pickNumericId(data.device_id);
+  const iid = pickNumericId(data.install_id_str) || pickNumericId(data.install_id);
+  if (!deviceId || !iid) {
+    throw new Error('设备注册失败：服务端未返回 device_id / install_id');
+  }
+  const device = {
+    device_id: deviceId,
+    iid,
+    cdid,
+    klink_egdi: data.klink_egdi || '',
+    device_token: data.device_token || '',
+    registeredAt: Date.now(),
+    newUser: data.new_user === 1,
+  };
+  console.log(`[Hongguo] 匿名设备注册成功 device_id=${deviceId} iid=${iid} new_user=${data.new_user}`);
+  return device;
+}
+
+let rotatingDevice = null;
+
+/** 取当前匿名设备身份；没有（或 force=true）时注册一次并持久化 */
+async function ensureDevice(force = false) {
+  if (!force) {
+    const saved = loadSavedDevice();
+    if (saved && pickNumericId(saved.device_id) && pickNumericId(saved.iid)) return saved;
+  }
+  const device = await registerDevice();
+  saveDevice(device);
+  v5Signer = null;
+  v5SignerDeviceId = '';
+  return device;
+}
+
+/** 并发安全的「轮换身份」：同一时刻只注册一次 */
+function rotateDevice() {
+  if (!rotatingDevice) {
+    rotatingDevice = registerDevice()
+      .then((d) => {
+        saveDevice(d);
+        v5Signer = null;
+        v5SignerDeviceId = '';
+        return d;
+      })
+      .finally(() => { rotatingDevice = null; });
+  }
+  return rotatingDevice;
+}
+
+// ===========================================================================
+// 二、v3 签名 GET（浏览族：完整分集目录）
+// ===========================================================================
+const V3_PROFILE = {
+  device_platform: 'android', os: 'android', ssmix: 'a',
+  channel: 'update_64', aid: '8662', app_name: 'novelread',
+  version_code: '71332', version_name: '7.1.3.32',
+  manifest_version_code: '71332', update_version_code: '71332',
+  resolution: '1280*2772', dpi: '520', device_type: '25053RT47C', device_brand: 'Redmi',
+  language: 'zh', os_api: '36', os_version: '16', ac: 'wifi',
+  is_64_runtime: 'false', is_64_device: 'true', host_abi: 'arm64-v8a',
+  dragon_device_type: 'phone', pv_player: '71332', is_x86_device: 'false',
+  compliance_status: '0', need_personal_recommend: '1', player_so_load: '1',
+  is_android_pad_screen: '0', rom_version: 'W528JS release-keys',
+};
+const V3_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
+
+function newTraceId() {
+  const seg = crypto.randomBytes(16).toString('hex');
+  return `00-${seg}-${seg.slice(0, 16)}-01`;
+}
+
+async function signedGetV3(host, apiPath, extraParams, timeout = 20000) {
+  const device = await ensureDevice();
+  const khronos = Math.floor(Date.now() / 1000);
+  const ticketBase = Date.now();
+  const basePairs = [];
+  for (const [k, v] of Object.entries(V3_PROFILE)) basePairs.push([k, String(v)]);
+  basePairs.push(['cdid', device.cdid]);
+  basePairs.push(['iid', device.iid]);
+  basePairs.push(['device_id', device.device_id]);
+  if (device.klink_egdi) basePairs.push(['klink_egdi', device.klink_egdi]);
+  for (const [k, v] of Object.entries(extraParams || {})) basePairs.push([k, String(v)]);
+
+  let ticket = ticketBase, query = '';
+  for (let n = 0; n < 256; n++) {
+    ticket = ticketBase + n;
+    query = buildQuery([...basePairs, ['ts', String(khronos)], ['_rticket', String(ticket)]]);
+    if (sign.branchOfV3(Buffer.from(query, 'utf8'), null, khronos) === 0) break;
+  }
+  const url = `https://${host}${apiPath}?${query}`;
+  const sessionid = getSessionId();
+  const headers = {
+    cookie: sessionid ? `${PASSPORT_CSRF_DEFAULT}; sessionid=${sessionid}` : PASSPORT_CSRF_DEFAULT,
+    accept: 'application/json; charset=utf-8,application/x-protobuf',
+    'x-ss-req-ticket': String(ticket),
+    'x-tt-request-tag': 't=0;n=0',
+    'passport-sdk-version': '50561',
+    'sdk-version': '2',
+    'x-xs-from-web': '0',
+    'x-reading-request': `${ticket + 1}-${crypto.randomInt(100000000, 999999999)}`,
+    'x-vc-bdturing-sdk-version': '3.7.2.cn',
+    lc: '101',
+    'x-tt-store-region': 'cn-bj',
+    'x-tt-store-region-src': 'did',
+    'x-ss-dp': '8662',
+    'x-tt-trace-id': newTraceId(),
+    'User-Agent': V3_UA,
+    'accept-encoding': 'gzip, deflate',
+    'x-khronos': String(khronos),
+    'x-ladon': sign.xLadon(khronos),
+    'x-argus': sign.xArgus(khronos),
+    'x-gorgon': sign.xGorgon(query, null, khronos, crypto.randomInt(0, 65536)),
+    'x-helios': sign.xHelios(khronos, '1588093228'),
+    'x-medusa': sign.buildMedusaV3(url, null, khronos, { device_id: device.device_id, version_name: V3_PROFILE.version_name }),
+    'x-tt-dt': '',
+  };
+  const res = await axios.get(url, {
+    headers, timeout, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+  });
+  const text = typeof res.data === 'string' ? res.data : '';
+  if (res.status !== 200) throw new Error(`目录接口 HTTP ${res.status}`);
+  if (!text.trim()) {
+    const err = new Error('目录接口返回空响应');
+    err.emptyResponse = true;
+    throw err;
+  }
+  try { return JSON.parse(text); } catch (_) {
+    throw new Error(`目录接口响应不是合法 JSON: ${text.slice(0, 80)}`);
   }
 }
 
-// ===== 官网网页版数据源实现 =====
-
-/** MP4 直链：去掉 HTML 转义并剥掉 Range 头，让 CDN 回整段 */
-function normalizeVideoUrl(raw) {
-  return String(raw || '')
-    .replace(/\\u002F/g, '/')
-    .replace(/\\u0026/g, '&')
-    .replace(/&amp;/g, '&')
-    .replace(/([?&])Range=[^&]*/gi, '$1')
-    .replace(/[?&]$/, '');
+// ===========================================================================
+// 三、v5 签名 POST（播放族：视频模型）
+// ===========================================================================
+const V5_PROFILE_BASE = {
+  device_platform: 'android', os: 'android', ssmix: 'a', channel: 'update_64', aid: '8662',
+  app_name: 'novelread', version_code: '74732', version_name: '7.4.7.32',
+  manifest_version_code: '74732', update_version_code: '74732', device_type: '25053RT47C',
+  device_brand: 'Redmi', language: 'zh', os_api: '36', os_version: '16', ac: 'wifi',
+  host_abi: 'arm64-v8a',
+};
+let v5Signer = null;
+let v5SignerDeviceId = '';
+function getV5Signer(device) {
+  if (!v5Signer || v5SignerDeviceId !== device.device_id) {
+    v5Signer = new sign.SignerV5({ ...V5_PROFILE_BASE, device_id: device.device_id, iid: device.iid, cdid: device.cdid });
+    v5SignerDeviceId = device.device_id;
+  }
+  return v5Signer;
 }
 
-/** 从响应体里安全地取出某个字符串字段 */
-function pickJsonString(text, key) {
-  const m = text.match(new RegExp('"' + key + '"\\s*:\\s*"([^"]*)"'));
-  return m ? m[1].replace(/\\u002F/g, '/').replace(/\\u0026/g, '&') : '';
-}
-
-/** 拉取官网页面 HTML */
-async function fetchSiteHtml(url) {
-  const res = await axios.get(url, {
-    headers: {
-      'User-Agent': WEB_UA,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9',
-      'Referer': WEB_REFERER,
-    },
-    timeout: 30000,
-    responseType: 'text',
-    maxRedirects: 5,
+async function requestVideoModelV5(vid, device) {
+  const signer = getV5Signer(device);
+  const now = Date.now();
+  const ts = Math.floor(now / 1000);
+  const payload = JSON.stringify({
+    video_id: String(vid), video_id_type: 0, device_level: 4, need_all_video_definition: true,
+    need_mp4_align: false, use_os_player: false, video_platform: 1024, source: 4, from_video_id: '',
   });
-  return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-}
+  const body = sign.gzipSync(Buffer.from(payload, 'utf8'));
+  const basePairs = [];
+  for (const [k, v] of Object.entries(V5_PROFILE_BASE)) basePairs.push([k, String(v)]);
+  basePairs.push(['iid', device.iid], ['cdid', device.cdid], ['device_id', device.device_id]);
 
-/**
- * 官网兜底：从 player 页内嵌 JSON 取完整分集列表
- * vid_list 按下标即集数顺序（下标 i → 第 i+1 集）
- */
-async function fetchEpisodeListFromWeb(seriesId) {
-  const html = await fetchSiteHtml(`${SITE_ORIGIN}/player/${encodeURIComponent(seriesId)}`);
-
-  const m = html.match(/"vid_list"\s*:\s*\[([^\]]*)\]/);
-  if (!m) throw new Error('官网页面未找到分集数据（vid_list）');
-
-  const vids = m[1]
-    .split(',')
-    .map((s) => s.trim().replace(/^"|"$/g, ''))
-    .filter((s) => /^\d+$/.test(s));
-  if (!vids.length) throw new Error('官网分集列表为空');
-
-  const seriesTitle = pickJsonString(html, 'series_name') || '未命名短剧';
-  const cover = pickJsonString(html, 'series_cover');
-
-  const episodes = vids.map((vid, i) => ({
-    vid,
-    vid_index: i + 1,
-    title: '',
-    series_id: String(seriesId),
-    series_title: seriesTitle,
-    cover,
-  }));
-
-  return {
-    series_id: String(seriesId),
-    series_title: seriesTitle,
-    cover: cover || (episodes[0] && episodes[0].cover) || '',
-    total: episodes.length,
-    episodes,
-    source: 'web', // 标记来源，便于排查
+  let ticket = now, query = '';
+  for (let off = 0; off < 1024; off++) {
+    ticket = now + off;
+    query = buildQuery([...basePairs, ['_rticket', String(ticket)]]);
+    if (sign.branchV5(query, body, ts) === 12) break;
+  }
+  const url = `https://${V5_MODEL_HOST}${V5_MODEL_PATH}?${query}`;
+  const headers = {
+    'User-Agent': 'okhttp/4.12.0',
+    Accept: 'application/json',
+    'Content-Encoding': 'gzip',
+    'x-ss-stub': sign.md5HexUpper(body),
+    'Content-Type': 'application/json; charset=utf-8',
+    'x-khronos': String(ts),
+    'x-helios': signer.helios(ts),
+    'x-medusa': signer.medusaV5(url, body, ts),
   };
+  const res = await axios.post(url, body, {
+    headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+  });
+  const text = typeof res.data === 'string' ? res.data : '';
+  if (res.status !== 200) throw new Error(`播放模型接口 HTTP ${res.status}`);
+  if (!text.trim()) {
+    const err = new Error('播放模型接口返回空响应');
+    err.emptyResponse = true;
+    throw err;
+  }
+  let json;
+  try { json = JSON.parse(text); } catch (_) { throw new Error('播放模型接口响应不是合法 JSON'); }
+  const code = json.code !== undefined ? json.code : (json.BaseResp && json.BaseResp.StatusCode);
+  if (code !== 0 && code !== '0') {
+    throw new Error(`播放模型接口返回错误 code=${code} ${json.message || json.Message || ''}`.trim());
+  }
+  return json;
 }
 
-/**
- * 官网兜底：取单集可直接下载的 MP4 直链
- * 官网页里内嵌的 main_url 是「已经可播」的地址，明文 MP4，无 CENC 加密，
- * 因此不需要 spade_a / 解密这一步。
- * sid 已知时用 /player/{sid}/{vid}；未知时退回 /player/_/{vid} 再自行解析。
- */
-async function fetchPlayUrlFromWeb(vid, sid) {
-  const candidates = [];
-  if (sid) candidates.push(`${SITE_ORIGIN}/player/${encodeURIComponent(sid)}/${encodeURIComponent(vid)}`);
-  candidates.push(`${SITE_ORIGIN}/player/_/${encodeURIComponent(vid)}`);
-
+/** 播放模型请求：空响应/失败时轮换一次匿名身份重试 */
+async function requestVideoModelWithRecovery(vid) {
+  let device = await ensureDevice();
   let lastErr = null;
-  for (const url of candidates) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const html = await fetchSiteHtml(url);
-      let m = html.match(/"main_url"\s*:\s*"([^"]+)"/);
-      if (!m) m = html.match(/"contentUrl"\s*:\s*"([^"]+)"/);
-      if (!m) continue;
-
-      const videoUrl = normalizeVideoUrl(m[1]);
-      if (!/^https?:\/\//i.test(videoUrl)) continue;
-      return { url: videoUrl, spadeA: null, codec: '', source: 'web' };
+      const json = await requestVideoModelV5(vid, device);
+      return { json, device };
     } catch (e) {
       lastErr = e;
+      if (attempt === 0) {
+        try {
+          console.warn('[Hongguo] 播放模型请求失败，轮换匿名身份后重试:', e.message);
+          device = await rotateDevice();
+        } catch (rotErr) {
+          console.warn('[Hongguo] 轮换匿名身份失败:', rotErr.message);
+          break;
+        }
+        await sleep(300);
+      }
     }
   }
-  if (lastErr) console.warn('[Web] 取播放直链失败:', lastErr.message);
-  return null;
+  throw lastErr || new Error('播放模型请求失败');
 }
 
-/**
- * 分享链接 -> series_id
- */
-async function resolveSeriesId(shareUrl) {
-  const trimmed = String(shareUrl || '').trim();
-  if (/^\d+$/.test(trimmed)) {
-    return trimmed;
-  }
-  const res = await axios.get(trimmed, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Linux; Android 9; SM-N9860) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.152 Mobile Safari/537.36",
-    },
-    timeout: 25000,
-    maxRedirects: 10,
-  });
-
-  const finalUrl = res.request?.res?.responseUrl || res.config?.url || trimmed;
-  let m = finalUrl.match(/video_series_id=(\d+)/);
-  if (m) return m[1];
-
-  m = finalUrl.match(/schemeParams[^&]*/);
-  if (m) {
-    const raw = decodeURIComponent(decodeURIComponent(m[0]));
-    const jm = raw.match(/"video_id"\s*:\s*"(\d+)"/);
-    if (jm) return jm[1];
-  }
-
-  const bodyText = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
-  m = bodyText.match(/video_series_id=(\d+)/) || bodyText.match(/"video_id"\s*:\s*"(\d+)"/) || bodyText.match(/"series_id"\s*:\s*"(\d+)"/);
-  if (m) return m[1];
-
-  throw new Error("无法从链接解析 series_id: " + finalUrl);
-}
-
-/**
- * 获取全集剧集列表
- */
-async function fetchEpisodeList(seriesId) {
-  const body = {
-    biz_param: DETAIL_BIZ_PARAM,
-    dr_scene: "preload",
-    series_id: seriesId,
-  };
-  let j;
+// ===========================================================================
+// 四、播放模型解析（选流 + key_seed 解密 + 密钥信息）
+// ===========================================================================
+function decryptKeySeedUrl(value, keySeed) {
   try {
-    j = await apiCall("/novel/player/multi_video_detail/preload/v1", body);
-  } catch (e) {
-    // 官方 App 接口不可用时，自动降级到官网网页版数据源
-    console.warn('[Hongguo] detail API 不可用，改用官网数据源:', e.message);
-    try {
-      const webData = await fetchEpisodeListFromWeb(seriesId);
-      console.log(`[Hongguo] 官网数据源成功:《${webData.series_title}》共 ${webData.total} 集`);
-      return webData;
-    } catch (webErr) {
-      throw new Error(
-        `获取分集失败：官方接口不可用（${e.message}），官网兜底也失败（${webErr.message}）`
-      );
-    }
-  }
-  if (!j || j.code !== 0) {
-    throw new Error("detail API 失败: " + JSON.stringify(j || {}).slice(0, 200));
-  }
-  const d = j.data || {};
-  const sid = Object.keys(d)[0];
-  if (!sid) {
-    throw new Error("未获取到剧集数据");
-  }
-  const vd = d[sid]?.video_data || {};
-  const vl = vd.video_list || [];
-  const eps = vl.map((item) => ({
-    vid: String(item.vid),
-    vid_index: item.vid_index || 0,
-    title: item.title || '',
-    series_id: String(item.series_id || sid),
-    series_title: vd.series_title || '',
-    cover: vd.series_cover || vd.cover_url || item.cover_url || '',
-  }));
-  eps.sort((a, b) => a.vid_index - b.vid_index);
-  return {
-    series_id: String(sid),
-    series_title: vd.series_title || '未命名短剧',
-    cover: vd.series_cover || vd.cover_url || (eps[0] && eps[0].cover) || '',
-    total: eps.length,
-    episodes: eps,
-  };
+    const raw = Buffer.from(String(value), 'base64');
+    if (raw.length < 20 || raw[0] !== 0xa8 || raw[2] !== 1 || raw[3] !== 0) return '';
+    const seed = Buffer.from(String(keySeed), 'base64');
+    const h = crypto.createHash('sha512').update(Buffer.concat([
+      crypto.createHash('sha512').update(seed).digest(), KDF_SALT,
+    ])).digest();
+    const cipherBuf = raw.subarray(4, 4 + Math.floor((raw.length - 4) / 16) * 16);
+    const decipher = crypto.createDecipheriv('aes-128-cbc', h.subarray(0, 16), h.subarray(16, 32));
+    decipher.setAutoPadding(false);
+    const bytes = Buffer.concat([decipher.update(cipherBuf), decipher.final()]);
+    let end = bytes.length;
+    const padding = bytes[end - 1];
+    if (padding >= 1 && padding <= 16 && padding <= end) end -= padding;
+    while (end > 0 && bytes[end - 1] === 0) end--;
+    return bytes.subarray(0, end).toString('utf8');
+  } catch (_) { return ''; }
 }
 
-/**
- * 单条视频流的清晰度评分
- * 返回 { defNum, pixels, bitrate }，数值越大越清晰
- */
 function streamScore(v) {
   const meta = v.video_meta || {};
   const defStr = String(meta.definition || '');
   let defNum = 0;
   const m = defStr.match(/(\d+)\s*p/i);
-  if (m) {
-    defNum = parseInt(m[1], 10);
-  } else {
+  if (m) defNum = parseInt(m[1], 10);
+  else {
     const map = { '4k': 2160, '2k': 1440, 'fhd': 1080, 'fullhd': 1080, 'hd': 720, 'sd': 480, 'ld': 360 };
     defNum = map[defStr.toLowerCase()] || 0;
   }
@@ -338,493 +448,334 @@ function streamScore(v) {
   return { defNum, pixels: w * h, bitrate };
 }
 
-/**
- * 解析单个 video_model JSON
- * 选流优先级：清晰度标签 > 像素 > 编码格式 > 码率（取最高分辨率）
- */
-function parseModelVideo(vm) {
-  if (typeof vm !== 'string') return [null, null, null];
-  let vmj;
-  try {
-    vmj = JSON.parse(vm);
-  } catch (e) {
-    return [null, null, null];
+function resolveStreamUrl(v, model) {
+  let url = String(v.main_url || v.backup_url || '');
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) {
+    const seed = v.key_seed || (model && model.key_seed) || '';
+    if (seed) {
+      const plain = decryptKeySeedUrl(url, seed);
+      if (plain) return plain;
+    }
+    return '';
   }
-  const vl = vmj.video_list || [];
+  return url.replace(/\\u002F/g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&');
+}
+
+/** 解析 video_model（字符串或对象）-> 最优流 {url, spadeA, codec, definition, source} */
+function parseModelVideo(vm) {
+  if (!vm) return null;
+  if (typeof vm === 'string') {
+    try { vm = JSON.parse(vm); } catch (_) { return null; }
+  }
+  const vl = vm.video_list || [];
   const rank = (codec) => {
-    if (['h265', 'h264', 'h265_hvc1', 'hevc', 'hvc1', 'avc1'].includes(codec)) return 0;
-    if (codec === 'bytevc1') return 1;
+    const c = String(codec || '').toLowerCase();
+    if (['h265', 'h264', 'h265_hvc1', 'hevc', 'hvc1', 'avc1'].includes(c)) return 0;
+    if (c === 'bytevc1') return 1;
+    if (c === 'bytevc2') return 3;
     return 2;
   };
-  // 比较两条流：返回 >0 表示 a 更清晰
-  const cmp = (a, b) => {
-    if (a.defNum !== b.defNum) return a.defNum - b.defNum;
-    if (a.pixels !== b.pixels) return a.pixels - b.pixels;
-    if (a.codecRank !== b.codecRank) return b.codecRank - a.codecRank; // rank 越小越好
-    return a.bitrate - b.bitrate;
-  };
-  let best = null;
-  let bestScore = null;
+  let best = null, bestScore = null;
   for (const v of vl) {
-    if (!v.main_url) continue;
-    const codec = v.video_meta?.codec_type || '';
+    if (!v) continue;
+    const url = resolveStreamUrl(v, vm);
+    if (!url) continue;
+    const meta = v.video_meta || {};
+    const codec = meta.codec_type || v.codec_type || '';
     const ei = v.encrypt_info || {};
     const s = { ...streamScore(v), codecRank: rank(codec) };
-    if (!bestScore || cmp(s, bestScore) > 0) {
+    let better = false;
+    if (!bestScore) better = true;
+    else if (s.defNum !== bestScore.defNum) better = s.defNum > bestScore.defNum;
+    else if (s.pixels !== bestScore.pixels) better = s.pixels > bestScore.pixels;
+    else if (s.codecRank !== bestScore.codecRank) better = s.codecRank < bestScore.codecRank;
+    else better = s.bitrate > bestScore.bitrate;
+    if (better) {
       bestScore = s;
-      best = [v.main_url, ei.spade_a || null, codec];
+      best = {
+        url,
+        spadeA: ei.spade_a || v.spade_a || null,
+        codec,
+        definition: meta.definition || '',
+        encryptionMethod: ei.encryption_method || '',
+        source: 'app-v5',
+      };
     }
   }
-  return best || [null, null, null];
+  return best;
+}
+
+function extractVideoModel(json, vid) {
+  const data = (json && json.data) || {};
+  let vm = data.video_model;
+  if (vm == null) {
+    const map = data['1004'] || data;
+    if (map && typeof map === 'object') {
+      let entry = map[String(vid)];
+      if (!entry || typeof entry !== 'object') {
+        const key = Object.keys(map).find((k) => /^\d+$/.test(k) && map[k] && typeof map[k] === 'object');
+        entry = key ? map[key] : null;
+      }
+      if (entry && typeof entry === 'object') vm = entry.video_model;
+    }
+  }
+  if (typeof vm === 'string') {
+    try { vm = JSON.parse(vm); } catch (_) { vm = null; }
+  }
+  return vm || null;
+}
+
+// ===========================================================================
+// 五、完整分集列表（App 目录接口为主，官网页面兜底）
+// ===========================================================================
+function normalizeVideoUrl(raw) {
+  return String(raw || '')
+    .replace(/\\u002F/g, '/')
+    .replace(/\\u0026/g, '&')
+    .replace(/&amp;/g, '&')
+    .replace(/([?&])Range=[^&]*/gi, '$1')
+    .replace(/[?&]$/, '');
+}
+
+function pickJsonString(text, key) {
+  const m = text.match(new RegExp('"' + key + '"\\s*:\\s*"([^"]*)"'));
+  return m ? m[1].replace(/\\u002F/g, '/').replace(/\\u0026/g, '&') : '';
+}
+
+async function fetchSiteHtml(url, timeout = 15000) {
+  const res = await axios.get(url, {
+    headers: {
+      'User-Agent': WEB_UA,
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      'Referer': WEB_REFERER,
+    },
+    timeout,
+    responseType: 'text',
+    transformResponse: [(d) => d],
+    validateStatus: () => true,
+  });
+  if (res.status !== 200) throw new Error(`官网页面 HTTP ${res.status}`);
+  return typeof res.data === 'string' ? res.data : '';
+}
+
+/** 官网详情页元信息：剧名 / 封面 / 总集数（仅用于补全元数据） */
+async function fetchWebMeta(seriesId, timeout = 8000) {
+  const html = await fetchSiteHtml(`${SITE_ORIGIN}/detail?series_id=${encodeURIComponent(seriesId)}`, timeout);
+  let scope = html;
+  const idx = html.indexOf('"seriesDetail"');
+  if (idx >= 0) scope = html.slice(idx, idx + 6000);
+  const name = pickJsonString(scope, 'series_name') || pickJsonString(html, 'series_name');
+  const cover = pickJsonString(scope, 'series_cover') || pickJsonString(html, 'series_cover');
+  const m = scope.match(/"episode_cnt"\s*:\s*(\d+)/) || html.match(/"episode_cnt"\s*:\s*(\d+)/);
+  return { series_name: name, series_cover: cover, episode_cnt: m ? parseInt(m[1], 10) : 0 };
+}
+
+/** App 目录接口：一次返回全部有序分集（item_id 即视频 id） */
+async function fetchDirectory(seriesId) {
+  let lastErr = null;
+  for (const host of DIRECTORY_HOSTS) {
+    try {
+      const json = await signedGetV3(host, DIRECTORY_PATH, { book_id: String(seriesId), need_version: 'true' });
+      if (!json || json.code !== 0) {
+        throw new Error('目录接口返回 code=' + (json && json.code) + ' ' + (json && json.message || ''));
+      }
+      const data = json.data || {};
+      const items = data.item_data_list || [];
+      if (!Array.isArray(items) || items.length === 0) throw new Error('目录接口未返回分集');
+      const info = data.book_info || {};
+      const title = info.book_name || info.original_book_name || '';
+      const cover = info.thumb_url || info.expand_thumb_url || '';
+      const episodes = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i] || {};
+        const vid = String(it.item_id || '');
+        if (!vid) continue;
+        episodes.push({
+          vid,
+          vid_index: episodes.length + 1,
+          title: it.title || `第${episodes.length + 1}集`,
+          series_id: String(seriesId),
+          series_title: title,
+          cover,
+        });
+      }
+      if (!episodes.length) throw new Error('目录接口分集为空');
+      return { series_id: String(seriesId), series_title: title, cover, total: episodes.length, episodes };
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[Hongguo] 目录接口 ${host} 失败:`, e.message);
+    }
+  }
+  throw lastErr || new Error('目录接口不可用');
 }
 
 /**
- * 获取单集播放直链与 spade_a 加密 key
+ * 官网兜底：从 player 页内嵌 JSON 取分集（当前官网只暴露前几集预览）
+ */
+async function fetchEpisodeListFromWeb(seriesId) {
+  let html;
+  try { html = await fetchSiteHtml(`${SITE_ORIGIN}/player/${encodeURIComponent(seriesId)}`); }
+  catch (_) { html = await fetchSiteHtml(`${SITE_ORIGIN}/detail?series_id=${encodeURIComponent(seriesId)}`); }
+  const m = html.match(/"vid_list"\s*:\s*\[([^\]]*)\]/);
+  if (!m) throw new Error('官网页面未找到分集数据（vid_list）');
+  const vids = m[1].split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter((s) => /^[A-Za-z0-9_\-]+$/.test(s));
+  if (!vids.length) throw new Error('官网分集列表为空');
+  let meta = { series_name: '', series_cover: '' };
+  try { meta = await fetchWebMeta(seriesId); } catch (_) {}
+  const seriesTitle = meta.series_name || pickJsonString(html, 'series_name') || '未命名短剧';
+  const cover = meta.series_cover || pickJsonString(html, 'series_cover');
+  const episodes = vids.map((vid, i) => ({
+    vid, vid_index: i + 1, title: '', series_id: String(seriesId), series_title: seriesTitle, cover,
+  }));
+  return {
+    series_id: String(seriesId), series_title: seriesTitle,
+    cover: cover || (episodes[0] && episodes[0].cover) || '', total: episodes.length, episodes, source: 'web',
+  };
+}
+
+/**
+ * 获取全集剧集列表：App 目录接口（完整全集）→ 官网兜底（前几集预览）
+ */
+async function fetchEpisodeList(seriesId) {
+  const sid = String(seriesId);
+  // 官网元信息（剧名/封面）与 App 目录并行请求，互不阻塞
+  const [metaRes, dirRes] = await Promise.allSettled([fetchWebMeta(sid), fetchDirectory(sid)]);
+  const meta = metaRes.status === 'fulfilled' ? metaRes.value : null;
+  if (dirRes.status === 'fulfilled') {
+    const dir = dirRes.value;
+    const title = (meta && meta.series_name) || dir.series_title || '未命名短剧';
+    const cover = (meta && meta.series_cover) || dir.cover || '';
+    const episodes = dir.episodes.map((e) => ({ ...e, series_title: title, cover: e.cover || cover }));
+    console.log(`[Hongguo] 目录接口成功:《${title}》共 ${episodes.length} 集`);
+    return { series_id: sid, series_title: title, cover, total: episodes.length, episodes, source: 'app-directory' };
+  }
+  const dirErr = dirRes.reason || new Error('目录接口不可用');
+  console.warn('[Hongguo] App 目录接口不可用，改用官网兜底:', dirErr.message);
+  try {
+    const webData = await fetchEpisodeListFromWeb(sid);
+    if (webData.episodes.length) {
+      if (!webData.series_title || webData.series_title === '未命名短剧') {
+        if (meta && meta.series_name) webData.series_title = meta.series_name;
+      }
+      if ((!webData.cover || webData.cover.length < 10) && meta && meta.series_cover) webData.cover = meta.series_cover;
+      return webData;
+    }
+    throw new Error('官网分集列表为空');
+  } catch (webErr) {
+    throw new Error(`获取分集失败：App 目录接口不可用（${dirErr.message}），官网兜底也失败（${webErr.message}）`);
+  }
+}
+
+// ===========================================================================
+// 六、播放直链（v5 模型接口为主，官网明文直链兜底）
+// ===========================================================================
+async function fetchPlayUrlFromWeb(vid, sid) {
+  const candidates = [];
+  if (sid) candidates.push(`${SITE_ORIGIN}/player/${encodeURIComponent(sid)}/${encodeURIComponent(vid)}`);
+  candidates.push(`${SITE_ORIGIN}/player/_/${encodeURIComponent(vid)}`);
+  let lastErr = null;
+  for (const url of candidates) {
+    try {
+      const html = await fetchSiteHtml(url);
+      let m = html.match(/"main_url"\s*:\s*"([^"]+)"/);
+      if (!m) m = html.match(/"contentUrl"\s*:\s*"([^"]+)"/);
+      if (!m) continue;
+      const videoUrl = normalizeVideoUrl(m[1]);
+      if (!/^https?:\/\//i.test(videoUrl)) continue;
+      return { url: videoUrl, spadeA: null, codec: '', source: 'web' };
+    } catch (e) { lastErr = e; }
+  }
+  if (lastErr) console.warn('[Web] 取播放直链失败:', lastErr.message);
+  return null;
+}
+
+/**
+ * 获取单集播放直链与 spade_a
+ * @returns {{url:string, spadeA:string|null, codec:string, source:string}}
  */
 async function fetchPlayUrlSingle(vid, sid) {
-  const body = {
-    biz_param: MODEL_BIZ_PARAM,
-    dr_scene: "preload",
-    mixed_video_id_map: { "1004": [vid] },
-  };
-  try {
-    const j = await apiCall("/novel/player/multi_video_model/preload/v1", body);
-    const item = j?.data?.[vid] || {};
-    const [url, spadeA, codec] = parseModelVideo(item.video_model);
-    if (url) return { url, spadeA, codec, source: 'api' };
-  } catch (e) {
-    // 落到下面的官网兜底
+  const id = String(vid || '');
+  if (/^\d{6,}$/.test(id)) {
+    try {
+      const { json } = await requestVideoModelWithRecovery(id);
+      const vm = extractVideoModel(json, id);
+      const best = parseModelVideo(vm);
+      if (best && best.url) {
+        console.log(`[Hongguo] 播放模型成功 vid=${id} 清晰度=${best.definition || '?'} 编码=${best.codec || '?'} 加密=${best.spadeA ? '是' : '否'}`);
+        return best;
+      }
+      console.warn('[Hongguo] 播放模型响应中未找到可用流，尝试官网兜底');
+    } catch (e) {
+      console.warn('[Hongguo] v5 播放模型失败，尝试官网兜底:', e.message);
+    }
   }
-  // 官方 App 接口不可用时，改用官网内嵌的 MP4 直链（明文，无需解密）
   try {
     const web = await fetchPlayUrlFromWeb(vid, sid);
     if (web && web.url) return web;
   } catch (_) {}
-  return { url: null, spadeA: null, codec: null };
+  return { url: null, spadeA: null, codec: null, source: 'none' };
 }
 
-/**
- * FFmpeg 兼容 Base64 解码
- */
-function avBase64Decode(s) {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const table = {};
-  for (let i = 0; i < chars.length; i++) table[chars.charCodeAt(i)] = i;
-  const dst = [];
-  let i = 0;
-  while (i + 4 <= s.length) {
-    const vals = [];
-    let ok = true;
-    for (let j = 0; j < 4; j++) {
-      const c = s.charCodeAt(i + j);
-      if (c in table) {
-        vals.push(table[c]);
-      } else {
-        ok = false;
-        break;
-      }
-    }
-    if (!ok) {
-      let v = 0;
-      for (let j2 = 0; j2 < vals.length; j2++) {
-        v = (v << 6) | vals[j2];
-      }
-      if (vals.length === 3) {
-        dst.push((v >> 10) & 0xff);
-        dst.push((v >> 2) & 0xff);
-      } else if (vals.length === 2) {
-        dst.push((v >> 4) & 0xff);
-      }
-      break;
-    }
-    const v = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
-    dst.push((v >> 16) & 0xff);
-    dst.push((v >> 8) & 0xff);
-    dst.push(v & 0xff);
-    i += 4;
+// ===========================================================================
+// 七、分享链接 -> series_id（逻辑同旧版）
+// ===========================================================================
+async function resolveSeriesId(shareUrl) {
+  const trimmed = String(shareUrl || '').trim();
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  const res = await axios.get(trimmed, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 9; SM-N9860) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.152 Mobile Safari/537.36',
+    },
+    timeout: 25000,
+    maxRedirects: 10,
+    responseType: 'text',
+    transformResponse: [(d) => d],
+  });
+  const finalUrl = (res.request && res.request.res && res.request.res.responseUrl) || res.config.url || trimmed;
+  let m = finalUrl.match(/video_series_id=(\d+)/);
+  if (m) return m[1];
+  m = finalUrl.match(/schemeParams[^&]*/);
+  if (m) {
+    const raw = decodeURIComponent(decodeURIComponent(m[0]));
+    const jm = raw.match(/"video_id"\s*:\s*"(\d+)"/);
+    if (jm) return jm[1];
   }
-  return Buffer.from(dst);
+  const bodyText = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
+  m = bodyText.match(/video_series_id=(\d+)/) || bodyText.match(/"video_id"\s*:\s*"(\d+)"/) || bodyText.match(/"series_id"\s*:\s*"(\d+)"/);
+  if (m) return m[1];
+  throw new Error('无法从链接解析 series_id: ' + finalUrl);
 }
 
-/**
- * spade_a -> 16 字节 AES Key
- */
-function deriveKey(spadeA) {
-  if (!spadeA) return null;
-  const buf = avBase64Decode(spadeA);
-  const L = buf.length;
-  if (L < 3) return null;
-
-  const key0 = buf[0] ^ buf[1] ^ buf[2];
-  const x27 = key0 - 0x30;
-  const w22 = L - key0 + 0x2f;
-  if (x27 < 2 || w22 < 2 || w22 > L - 1) return null;
-
-  const x21 = Buffer.from(buf.subarray(1, 1 + w22));
-  let w11 = 0x55, w12 = 0xfa, w10 = 0xeb;
-  for (let i = 0; i < x21.length; i++) {
-    const w13 = x21[i];
-    const pc = i.toString(2).split('1').length - 1;
-    const w14 = (i & 1) === 0 ? w12 : w11;
-    if ((i & 1) === 1) {
-      w11 = w13;
-    } else {
-      w12 = w13;
-    }
-    const w13_xor = w14 ^ x21[i];
-    const w14_sub = w10 - pc;
-    x21[i] = (w14_sub + w13_xor) & 0xff;
-  }
-
-  const c0 = x21[0];
-  let hval = 0;
-  if (0x30 <= c0 && c0 <= 0x39) {
-    hval = c0 - 0x30;
-  } else if (0x61 <= c0 && c0 <= 0x7a) {
-    hval = c0 - 0x57;
-  } else {
-    return null;
-  }
-
-  const w9 = w22 - hval;
-  if (w9 < 2) return null;
-
-  const strA = x21.subarray(1, 1 + w9 - 1).toString('ascii');
-  if (strA.length !== 32) return null;
-
-  try {
-    return Buffer.from(strA, 'hex');
-  } catch (e) {
-    return null;
-  }
-}
-
-/**
- * AES-128-ECB 加密
- */
-function aes128EcbEncrypt(key16, data) {
-  const cipher = crypto.createCipheriv('aes-128-ecb', key16, null);
-  cipher.setAutoPadding(false);
-  return Buffer.concat([cipher.update(data), cipher.final()]);
-}
-
-/**
- * CENC-AES-CTR 解密 sample
- */
-function decryptSample(key, nonce, cipher) {
-  if (!cipher || cipher.length === 0) return Buffer.alloc(0);
-  const nblocks = Math.ceil(cipher.length / 16);
-  const full = Buffer.alloc(nblocks * 16);
-  for (let k = 0; k < nblocks; k++) {
-    nonce.copy(full, k * 16, 0, 8);
-    full.writeBigUInt64BE(BigInt(k), k * 16 + 8);
-  }
-  const ks = aes128EcbEncrypt(key, full);
-  const plain = Buffer.alloc(cipher.length);
-  for (let i = 0; i < cipher.length; i++) {
-    plain[i] = cipher[i] ^ ks[i];
-  }
-  return plain;
-}
-
-/**
- * MP4 Box 结构解析
- */
-function parseBoxes(data, start, end) {
-  const boxes = [];
-  let off = start;
-  while (off + 8 <= end) {
-    let size = data.readUInt32BE(off);
-    const typ = data.subarray(off + 4, off + 8).toString('latin1');
-    let hdr = 8;
-    if (size === 1) {
-      size = Number(data.readBigUInt64BE(off + 8));
-      hdr = 16;
-    } else if (size === 0) {
-      size = end - off;
-    }
-    if (size < hdr || off + size > end) break;
-    let children = null;
-    if (['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'dinf', 'udta', 'meta'].includes(typ)) {
-      children = parseBoxes(data, off + hdr, off + size);
-    }
-    boxes.push({ typ, off, size, hdr, children });
-    off += size;
-  }
-  return boxes;
-}
-
-/**
- * 重建 moov box
- */
-function rebuildMoov(data, moovOff, moovSize, top) {
-  const moovBox = top.find(b => b.typ === 'moov');
-  if (!moovBox) throw new Error('no moov box');
-
-  function clone(box) {
-    return {
-      typ: box.typ,
-      off: box.off,
-      size: box.size,
-      hdr: box.hdr,
-      children: box.children ? box.children.map(clone) : null
-    };
-  }
-
-  function prune(box) {
-    if (!box.children) return box;
-    const keep = [];
-    for (const c of box.children) {
-      if (['senc', 'saio', 'saiz', 'sgpd', 'sbgp'].includes(c.typ)) continue;
-      keep.push(prune(c));
-    }
-    box.children = keep;
-    return box;
-  }
-
-  const tree = prune(clone(moovBox));
-
-  function* walkChildren(box) {
-    for (const c of (box.children || [])) {
-      yield c;
-      for (const x of walkChildren(c)) yield x;
-    }
-  }
-
-  const patches = {};
-  for (const b of walkChildren(tree)) {
-    if (b.typ === 'stsd') {
-      const content = b.off + 8;
-      const count = data.readUInt32BE(content + 4);
-      let p = content + 8;
-      const entries = [];
-      for (let i = 0; i < count; i++) {
-        let esize = data.readUInt32BE(p);
-        const etyp = data.subarray(p + 4, p + 8).toString('latin1');
-        if (etyp === 'encv' || etyp === 'enca') {
-          const newType = etyp === 'encv' ? 'hvc1' : 'mp4a';
-          const hdrSize = etyp === 'encv' ? 78 : 28;
-          const entry = Buffer.alloc(8 + hdrSize);
-          entry.writeUInt32BE(0, 0);
-          entry.write(newType, 4, 4, 'latin1');
-          data.copy(entry, 8, p + 8, p + 8 + hdrSize);
-
-          let entryExtra = Buffer.alloc(0);
-          let q = p + 8 + hdrSize;
-          while (q + 8 <= p + esize) {
-            let s2 = data.readUInt32BE(q);
-            const t2 = data.subarray(q + 4, q + 8).toString('latin1');
-            if (s2 === 1) {
-              s2 = Number(data.readBigUInt64BE(q + 8));
-            } else if (s2 === 0) {
-              s2 = p + esize - q;
-            }
-            if (t2 !== 'sinf') {
-              entryExtra = Buffer.concat([entryExtra, data.subarray(q, q + s2)]);
-            }
-            q += s2;
-          }
-          const fullEntry = Buffer.concat([entry, entryExtra]);
-          fullEntry.writeUInt32BE(fullEntry.length, 0);
-          entries.push(fullEntry);
-        } else {
-          entries.push(data.subarray(p, p + esize));
-        }
-        p += esize;
-      }
-      const stsdHdr = Buffer.alloc(16);
-      data.copy(stsdHdr, 0, b.off, content + 8);
-      stsdHdr.writeUInt32BE(entries.length, 12);
-      const fullStsd = Buffer.concat([stsdHdr, ...entries]);
-      fullStsd.writeUInt32BE(fullStsd.length, 0);
-      patches[b.off] = fullStsd;
-    }
-  }
-
-  function serialize(box) {
-    if (!box.children) {
-      return patches[box.off] || data.subarray(box.off, box.off + box.size);
-    }
-    const body = Buffer.concat(box.children.map(serialize));
-    const hdrb = Buffer.alloc(box.hdr);
-    data.copy(hdrb, 0, box.off, box.off + box.hdr);
-    if (box.hdr === 8) {
-      hdrb.writeUInt32BE(8 + body.length, 0);
-    } else {
-      hdrb.writeUInt32BE(1, 0);
-      hdrb.writeBigUInt64BE(BigInt(16 + body.length), 8);
-    }
-    return Buffer.concat([hdrb, body]);
-  }
-
-  const first = serialize(tree);
-  const delta = moovSize - first.length;
-
-  for (const b of walkChildren(tree)) {
-    if (b.typ === 'stco') {
-      const nc = data.readUInt32BE(b.off + 12);
-      for (let i = 0; i < nc; i++) {
-        const v = data.readUInt32BE(b.off + 16 + i * 4);
-        if (v >= delta) {
-          data.writeUInt32BE(v - delta, b.off + 16 + i * 4);
-        }
-      }
-    }
-  }
-
-  return serialize(tree);
-}
-
-/**
- * 解密 CENC-AES-CTR 加密的 MP4（内存版）
- * 输入一个完整的加密 MP4 Buffer，返回解密并重建过 moov 的 Buffer。
- * 注意：会就地修改传入的 Buffer（调用方应独占它）。
- */
-function decryptMp4Buffer(data, key) {
-  const total = data.length;
-  const top = parseBoxes(data, 0, total);
-  const moov = top.find(b => b.typ === 'moov');
-  if (!moov) throw new Error('no moov box found in MP4');
-
-  function getBox(boxes, typ) {
-    return (boxes || []).find(b => b.typ === typ);
-  }
-
-  function* walkBoxes(boxes) {
-    for (const b of boxes) {
-      if (b.children) {
-        for (const x of walkBoxes(b.children)) yield x;
-      }
-      yield b;
-    }
-  }
-
-  const stbls = Array.from(walkBoxes(top)).filter(b => b.typ === 'stbl');
-  const trackInfo = [];
-  for (const stbl of stbls) {
-    const stsz = getBox(stbl.children, 'stsz');
-    const stco = getBox(stbl.children, 'stco');
-    const stsc = getBox(stbl.children, 'stsc');
-    const senc = getBox(stbl.children, 'senc');
-    if (!stsz || !stco || !stsc) continue;
-
-    const ss = data.readUInt32BE(stsz.off + 12);
-    const n = data.readUInt32BE(stsz.off + 16);
-    let sizes = [];
-    if (ss === 0) {
-      for (let i = 0; i < n; i++) {
-        sizes.push(data.readUInt32BE(stsz.off + 20 + i * 4));
-      }
-    } else {
-      sizes = new Array(n).fill(ss);
-    }
-
-    const nc = data.readUInt32BE(stco.off + 12);
-    const chunkOffs = [];
-    for (let i = 0; i < nc; i++) {
-      chunkOffs.push(data.readUInt32BE(stco.off + 16 + i * 4));
-    }
-
-    const ns = data.readUInt32BE(stsc.off + 12);
-    const stscTab = [];
-    for (let i = 0; i < ns; i++) {
-      stscTab.push([
-        data.readUInt32BE(stsc.off + 16 + i * 12),
-        data.readUInt32BE(stsc.off + 20 + i * 12),
-        data.readUInt32BE(stsc.off + 24 + i * 12),
-      ]);
-    }
-
-    const ivs = [];
-    if (senc) {
-      const sc = data.readUInt32BE(senc.off + 12);
-      for (let i = 0; i < sc; i++) {
-        ivs.push(data.subarray(senc.off + 16 + i * 8, senc.off + 24 + i * 8));
-      }
-    }
-
-    const chunkSpc = {};
-    for (let i = 0; i < stscTab.length; i++) {
-      const fc = stscTab[i][0];
-      const spc = stscTab[i][1];
-      const nxt = (i + 1 < stscTab.length) ? stscTab[i + 1][0] : (nc + 1);
-      for (let ci = fc - 1; ci < nxt - 1; ci++) {
-        chunkSpc[ci] = spc;
-      }
-    }
-
-    const sampleOffs = [];
-    let si = 0;
-    for (let ci = 0; ci < nc; ci++) {
-      let off = chunkOffs[ci];
-      const spc = chunkSpc[ci] || 1;
-      for (let s = 0; s < spc; s++) {
-        if (si >= n) break;
-        sampleOffs.push(off);
-        off += sizes[si];
-        si++;
-      }
-    }
-
-    trackInfo.push({ sizes, offs: sampleOffs, ivs, stco });
-  }
-
-  for (const ti of trackInfo) {
-    for (let i = 0; i < ti.offs.length; i++) {
-      const off = ti.offs[i];
-      const sz = ti.sizes[i];
-      if (off + sz > total) continue;
-      if (i < ti.ivs.length) {
-        const nonce = ti.ivs[i].subarray(0, 8);
-        const cipher = data.subarray(off, off + sz);
-        const plain = decryptSample(key, nonce, cipher);
-        plain.copy(data, off);
-      }
-    }
-  }
-
-  const newMoov = rebuildMoov(data, moov.off, moov.size, top);
-  const out = [];
-  let off = 0;
-  while (off < total) {
-    let size = data.readUInt32BE(off);
-    const typ = data.subarray(off + 4, off + 8).toString('latin1');
-    let hdr = 8;
-    if (size === 1) {
-      size = Number(data.readBigUInt64BE(off + 8));
-      hdr = 16;
-    } else if (size === 0) {
-      size = total - off;
-    }
-    if (typ === 'moov') {
-      out.push(newMoov);
-    } else {
-      out.push(data.subarray(off, off + size));
-    }
-    off += size;
-  }
-
-  return Buffer.concat(out);
-}
-
-/**
- * 解密 MP4 文件并保存
- */
-function decryptMp4File(srcPath, dstPath, key) {
-  const data = fs.readFileSync(srcPath);
-  const finalBuf = decryptMp4Buffer(data, key);
-  fs.writeFileSync(dstPath, finalBuf);
+/** 获取指定集的原始 video_model 对象（调试 / 诊断用） */
+async function fetchVideoModel(vid) {
+  const { json } = await requestVideoModelWithRecovery(String(vid));
+  return extractVideoModel(json, String(vid));
 }
 
 module.exports = {
+  // 配置
+  configure,
+  // 身份
+  ensureDevice,
+  rotateDevice,
+  // 协议
   resolveSeriesId,
   fetchEpisodeList,
   fetchEpisodeListFromWeb,
   fetchPlayUrlSingle,
   fetchPlayUrlFromWeb,
-  deriveKey,
-  decryptMp4File,
-  decryptMp4Buffer,
+  fetchWebMeta,
+  fetchDirectory,
+  fetchVideoModel,
+  parseModelVideo,
+  decryptKeySeedUrl,
+  // 解密引擎
+  deriveKey: decrypt.deriveKey,
+  decryptMp4File: decrypt.decryptMp4File,
+  decryptMp4Buffer: decrypt.decryptMp4Buffer,
+  // 常量
   VIDEO_REFERER,
   UA,
 };

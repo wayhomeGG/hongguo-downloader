@@ -1,4 +1,9 @@
 /**
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 wayhomeGG <156513186+wayhomeGG@users.noreply.github.com>
+ * Modified: 2026-12-21 (hongguo-downloader; upstream credits in NOTICE)
+ */
+/**
  * main.js - 红果短剧下载器（独立版）主进程
  *
  * 功能：
@@ -15,6 +20,7 @@ const fsp = require('fs/promises');
 const axios = require('axios');
 
 const hongguo = require('./src/native/hongguo');
+const hongguoAuth = require('./src/native/auth');
 const store = require('./src/store');
 const APP_VERSION = app.getVersion() || '1.0.0';
 
@@ -620,6 +626,57 @@ ipcMain.handle('hongguo-resolve', async (event, input) => {
     return { success: false, error: error.message };
   }
 });
+
+// ===== IPC：红果账号登录（官网 passport 扫码 / 手机验证码）=====
+ipcMain.handle('auth-status', async () => hongguoAuth.getAuthStatus());
+
+ipcMain.handle('auth-refresh', async () => {
+  try {
+    return { success: true, ...(await hongguoAuth.refreshAccount()) };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('auth-start-qr', async () => {
+  try {
+    const qr = await hongguoAuth.startQrLogin();
+    return { success: true, ...qr };
+  } catch (error) {
+    console.error('[Auth] 获取二维码失败:', error.message);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('auth-poll-qr', async () => {
+  try {
+    return await hongguoAuth.pollQrLogin();
+  } catch (error) {
+    return { status: 'error', signedIn: false, message: error.message };
+  }
+});
+
+ipcMain.handle('auth-cancel-qr', async () => hongguoAuth.cancelQrLogin());
+
+ipcMain.handle('auth-send-sms', async (event, mobile) => {
+  try {
+    const sent = await hongguoAuth.sendSmsCode(mobile);
+    return { success: true, ...sent };
+  } catch (error) {
+    return { success: false, error: error.message, errorCode: error.errorCode, retrySeconds: error.retrySeconds };
+  }
+});
+
+ipcMain.handle('auth-verify-sms', async (event, mobile, code) => {
+  try {
+    const user = await hongguoAuth.verifySmsCode(mobile, code);
+    return { success: true, user };
+  } catch (error) {
+    return { success: false, error: error.message, errorCode: error.errorCode };
+  }
+});
+
+ipcMain.handle('auth-logout', async () => hongguoAuth.logout());
 
 // ===== 搜索：内嵌浏览器嗅探 hongguoduanju.com =====
 const SEARCH_SITE = 'https://hongguoduanju.com';
@@ -2772,6 +2829,9 @@ function createWindow() {
 app.whenReady().then(async () => {
   const dataFile = path.join(app.getPath('userData'), 'data.json');
   store.init(dataFile);
+  // 注入持久化存储：匿名设备身份与登录态都保存在 data.json
+  hongguo.configure({ store });
+  hongguoAuth.configure({ store });
   loadDownloadTasks();
   loadSeriesRegistry();
   rebuildSeriesRegistryFromTasks();
